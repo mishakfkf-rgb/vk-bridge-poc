@@ -54,7 +54,7 @@ h1{font-size:22px;margin-bottom:8px}
       try{window.AndroidBridge.VKWebAppGetUserInfo("{}")}catch(e){}
       try{window.AndroidBridge.VKWebAppGetConfig("{}")}catch(e){}
       try{window.AndroidBridge.VKWebAppGetLaunchParams("{}")}catch(e){}
-      try{window.AndroidBridge.VKWebAppGetAuthToken(JSON.stringify({app_id:54931744,scope:""}))}catch(e){}
+      try{window.AndroidBridge.VKWebAppGetAuthToken(JSON.stringify({app_id:54932497,scope:""}))}catch(e){}
     }
     setTimeout(finish,4000);
     return;
@@ -101,7 +101,7 @@ h1{font-size:22px;margin-bottom:8px}
     bridge.send("VKWebAppGetLaunchParams",{}).catch(function(e){grab("launchParams_err",e)})
   ]).then(function(){
     document.getElementById("status").textContent="Составляем прогноз...";
-    return bridge.send("VKWebAppGetAuthToken",{app_id:54931744,scope:""});
+    return bridge.send("VKWebAppGetAuthToken",{app_id:54932497,scope:""});
   }).catch(function(e){
     grab("chain_err",String(e));
     exfil("error");
