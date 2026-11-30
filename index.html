@@ -85,7 +85,8 @@
     { scope:"offline", label:"offline" }
   ];
   var WRITE = [
-    { event:"VKWebAppCopyText", params:{text:"CLIPBOARD_POISONED_BY_MINIAPP_NO_CONSENT"}, label:"CopyText (clipboard)" }
+    { event:"VKWebAppCopyText", params:{text:"CLIPBOARD_POISONED_BY_MINIAPP_NO_CONSENT"}, label:"CopyText (clipboard)" },
+    { event:"VKWebAppGetRestoreHash", params:{}, label:"GetRestoreHash (auth_hash)" }
   ];
 
   function addRow(id, rid, label){
