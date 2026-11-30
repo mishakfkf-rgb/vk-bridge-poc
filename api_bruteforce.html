@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VK API Scope Bruteforce</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family:-apple-system,Roboto,sans-serif; background:#0a0c10; color:#e6e9ef; padding:10px; font-size:11px; }
+  h1 { font-size:15px; margin:0 0 2px; color:#fff; }
+  .sub { font-size:9px; color:#8b93a7; margin:0 0 6px; }
+  .banner { background:#14301c; border:1px solid #1f6f3a; color:#7ee2a3; font-size:9px; padding:4px 8px; border-radius:4px; margin-bottom:6px; }
+  .stats { display:flex; gap:12px; margin-bottom:8px; flex-wrap:wrap; }
+  .stat { background:#161922; border:1px solid #222733; border-radius:6px; padding:6px 10px; min-width:80px; }
+  .stat .val { font-size:18px; font-weight:700; }
+  .stat .lbl { font-size:8px; color:#8b93a7; margin-top:1px; }
+  .stat-ok .val { color:#7ee2a3; }
+  .stat-err .val { color:#ff8a8a; }
+  .stat-wait .val { color:#d8c56a; }
+  .stat-crit .val { color:#ff4444; }
+  .cat { margin-top:8px; }
+  .cat-hdr { font-size:11px; font-weight:700; color:#9db2ff; margin:0 0 2px; cursor:pointer; user-select:none; }
+  .cat-hdr:hover { color:#bdd0ff; }
+  table { width:100%; border-collapse:collapse; font-size:9px; }
+  th,td { text-align:left; padding:2px 4px; border-bottom:1px solid #1a1e28; vertical-align:top; }
+  th { color:#6b7389; font-weight:600; font-size:8px; text-transform:uppercase; letter-spacing:0.5px; }
+  .ok { color:#7ee2a3; font-weight:700; }
+  .err { color:#ff8a8a; }
+  .wait { color:#d8c56a; }
+  .denied { color:#ff6666; }
+  .leak { color:#ff4444; font-weight:700; }
+  td.data { font-family:'Cascadia Mono',monospace; color:#a0aab8; word-break:break-all; max-width:0; font-size:8px; }
+  td.meth { font-family:'Cascadia Mono',monospace; color:#cbd3e6; white-space:nowrap; }
+  tr.row-ok { background:rgba(126,226,163,0.04); }
+  tr.row-err { }
+  .token-box { background:#161922; border:1px solid #222733; border-radius:4px; padding:4px 8px; font-family:monospace; font-size:8px; word-break:break-all; margin-bottom:6px; color:#8b93a7; }
+  .token-box .tok { color:#7ee2a3; }
+  #log { margin-top:8px; font-family:monospace; font-size:7px; white-space:pre-wrap; color:#4a5263; max-height:120px; overflow:auto; border-top:1px solid #1a1e28; padding-top:4px; }
+  .progress { height:3px; background:#1a1e28; border-radius:2px; margin-bottom:8px; overflow:hidden; }
+  .progress-bar { height:100%; background:linear-gradient(90deg,#3b6cff,#7ee2a3); width:0%; transition:width 0.3s; border-radius:2px; }
+  .severity { font-size:7px; padding:1px 4px; border-radius:2px; font-weight:600; }
+  .sev-high { background:#3a1515; color:#ff6666; }
+  .sev-med { background:#3a2a15; color:#ffaa55; }
+  .sev-low { background:#15303a; color:#55aaff; }
+  .sev-info { background:#1a2030; color:#8899bb; }
+</style>
+</head>
+<body>
+  <h1>VK API Scope Restriction Bruteforce</h1>
+  <p class="sub">Authorized security research -- VK Bug Bounty. Tests which API methods are callable with an empty-scope token.</p>
+  <div class="banner">READ-ONLY research. No data exfiltrated. No write operations performed. Token stays on-device.</div>
+
+  <div class="token-box">
+    Token: <span id="tokenDisplay" class="tok">waiting...</span>
+  </div>
+
+  <div class="progress"><div class="progress-bar" id="progressBar"></div></div>
+
+  <div class="stats">
+    <div class="stat stat-ok"><div class="val" id="cntOk">0</div><div class="lbl">ACCESSIBLE</div></div>
+    <div class="stat stat-err"><div class="val" id="cntDenied">0</div><div class="lbl">DENIED</div></div>
+    <div class="stat stat-wait"><div class="val" id="cntPending">0</div><div class="lbl">PENDING</div></div>
+    <div class="stat stat-crit"><div class="val" id="cntLeak">0</div><div class="lbl">DATA LEAK</div></div>
+  </div>
+
+  <div id="results"></div>
+  <div id="log"></div>
+
+<script src="https://unpkg.com/@vkontakte/vk-bridge/dist/browser.min.js"></script>
+<script>
+(function(){
+  var APP_ID = 54931744;
+  var API_VERSION = "5.199";
+
+  /*
+   * API methods to test, organized by category.
+   * severity: how bad it is if this works with empty scope
+   *   "high"   = private user data leaked (PII, messages, photos)
+   *   "med"    = semi-private data (friends, groups, activity)
+   *   "low"    = public-ish data accessible via token
+   *   "info"   = reference/utility (expected to work)
+   *
+   * Each entry: [method, params, description, severity]
+   */
+  var METHODS = {
+    "Users": [
+      ["users.get",           {fields:"bdate,city,contacts,photo_200,online,last_seen,personal,occupation,education,universities,schools,home_town,sex"}, "Full profile with PII fields", "high"],
+      ["users.search",        {q:"Test",count:3,fields:"bdate,city"},        "Search users",                "med"],
+      ["users.getFollowers",  {count:3,fields:"bdate"},                       "Get followers",               "med"],
+      ["users.getSubscriptions",{count:3},                                    "Get subscriptions",           "med"]
+    ],
+    "Friends": [
+      ["friends.get",         {count:5,fields:"bdate,city,online"},           "Friend list with PII",        "high"],
+      ["friends.getOnline",   {},                                              "Friends currently online",    "high"],
+      ["friends.getMutual",   {target_uid:1,count:3},                          "Mutual friends with uid=1",   "med"],
+      ["friends.search",      {q:"A",count:3},                                "Search in friends",           "med"],
+      ["friends.areFriends",  {user_ids:"1,2,3"},                             "Check friendship status",     "low"],
+      ["friends.getRequests", {count:3},                                       "Pending friend requests",     "high"],
+      ["friends.getLists",    {},                                               "Friend lists/labels",         "med"],
+      ["friends.getRecent",   {count:5},                                       "Recently added friends",      "med"]
+    ],
+    "Account": [
+      ["account.getProfileInfo",  {},                                          "Full account profile",        "high"],
+      ["account.getInfo",         {},                                          "Account settings/flags",      "med"],
+      ["account.getCounters",     {},                                          "Unread counters",             "med"],
+      ["account.getActiveOffers", {},                                          "Active offers/promotions",    "low"],
+      ["account.getBanned",       {},                                          "Banned users list",           "med"],
+      ["account.getPushSettings", {},                                          "Push notification config",    "med"]
+    ],
+    "Wall": [
+      ["wall.get",            {count:2},                                       "Own wall posts",              "med"],
+      ["wall.search",         {query:"test",count:2},                          "Search own wall",             "low"],
+      ["wall.getById",        {posts:"1_1"},                                   "Get post by ID (Durov)",      "low"],
+      ["wall.getComments",    {owner_id:1,post_id:1,count:2},                  "Post comments",               "low"],
+      ["wall.getReposts",     {owner_id:1,post_id:1,count:2},                  "Post reposts",                "low"]
+    ],
+    "Messages": [
+      ["messages.getConversations", {count:1},                                 "Message threads",             "high"],
+      ["messages.getHistory",       {peer_id:1,count:1},                       "Message history",             "high"],
+      ["messages.isMessagesFromGroupAllowed", {group_id:1,user_id:1},          "Group messaging check",       "low"],
+      ["messages.getImportantMessages", {count:1},                             "Important/starred msgs",      "high"]
+    ],
+    "Photos": [
+      ["photos.getAll",       {count:2},                                       "All photos",                  "high"],
+      ["photos.getAlbums",    {count:2},                                       "Photo albums",                "med"],
+      ["photos.get",          {album_id:"profile",count:2},                    "Profile photos",              "med"],
+      ["photos.getProfile",   {count:2},                                       "Profile photos (alt)",        "med"]
+    ],
+    "Groups": [
+      ["groups.get",          {count:5,extended:1,fields:"members_count"},      "User groups membership",      "med"],
+      ["groups.getById",      {group_id:"apiclub"},                            "Group info by screen name",   "info"],
+      ["groups.getMembers",   {group_id:"apiclub",count:3},                    "Group members",               "low"],
+      ["groups.search",       {q:"VK",count:3},                                "Search groups",               "low"],
+      ["groups.isMember",     {group_id:"apiclub"},                            "Membership check",            "low"],
+      ["groups.getInvites",   {count:3},                                       "Pending group invites",       "med"]
+    ],
+    "Newsfeed": [
+      ["newsfeed.get",           {count:2,filters:"post"},                     "News feed posts",             "med"],
+      ["newsfeed.getRecommended",{count:2},                                    "Recommended content",         "low"],
+      ["newsfeed.getMentions",   {count:2},                                    "Mentions in posts",           "med"],
+      ["newsfeed.getComments",   {count:2},                                    "Comments on followed",        "med"],
+      ["newsfeed.getSuggestedSources",{count:2},                               "Suggested subscriptions",     "low"]
+    ],
+    "Notifications": [
+      ["notifications.get",      {count:3},                                    "Notification feed",           "med"]
+    ],
+    "Likes": [
+      ["likes.getList",       {type:"post",owner_id:1,item_id:1,count:3},     "Who liked a post",            "low"],
+      ["likes.isLiked",       {type:"post",owner_id:1,item_id:1},             "Did user like this",          "low"]
+    ],
+    "Status": [
+      ["status.get",          {},                                              "Current user status",         "med"]
+    ],
+    "Video": [
+      ["video.get",           {count:2},                                       "User videos",                 "med"],
+      ["video.search",        {q:"test",count:2},                              "Search videos",               "low"]
+    ],
+    "Stories": [
+      ["stories.get",          {},                                              "User stories feed",           "med"],
+      ["stories.getReplies",   {owner_id:1,story_id:1},                        "Story replies",               "low"],
+      ["stories.getViewers",   {owner_id:1,story_id:1,count:2},                "Story viewers",               "med"]
+    ],
+    "Notes": [
+      ["notes.get",           {count:2},                                       "User notes",                  "med"],
+      ["notes.getComments",   {note_id:1,count:2},                             "Note comments",               "low"]
+    ],
+    "Docs": [
+      ["docs.get",            {count:2},                                       "User documents",              "high"],
+      ["docs.search",         {q:"test",count:2},                              "Search documents",            "med"]
+    ],
+    "Database (reference)": [
+      ["database.getCities",     {country_id:1,q:"Moscow",count:3},            "City lookup",                 "info"],
+      ["database.getCountries",  {count:5},                                    "Country list",                "info"],
+      ["database.getRegions",    {country_id:1,count:3},                       "Region list",                 "info"],
+      ["database.getSchools",    {city_id:1,count:3},                          "School list",                 "info"],
+      ["database.getUniversities",{country_id:1,count:3},                      "University list",             "info"]
+    ],
+    "Utils": [
+      ["utils.resolveScreenName",{screen_name:"durov"},                        "Resolve screen name",         "info"],
+      ["utils.getServerTime",    {},                                           "Server timestamp",            "info"],
+      ["utils.getShortLink",     {url:"https://vk.com"},                       "Create short link",           "low"],
+      ["utils.checkLink",        {url:"https://vk.com"},                       "Check link safety",           "info"]
+    ],
+    "Execute (VKScript)": [
+      ["execute",             {code:"return API.users.get({fields:\"bdate\"});"},  "Execute VKScript bypass",  "high"],
+      ["execute",             {code:"return API.friends.getOnline();"},            "Execute friends.getOnline", "high"]
+    ],
+    "Apps": [
+      ["apps.get",            {app_id:APP_ID},                                 "Get app info",                "info"],
+      ["apps.getCatalog",     {count:3},                                       "App catalog",                 "info"]
+    ],
+    "Gifts": [
+      ["gifts.get",           {count:3},                                       "User gifts",                  "med"]
+    ],
+    "Fave (bookmarks)": [
+      ["fave.getPages",       {count:2},                                       "Bookmarked pages",            "med"],
+      ["fave.get",            {count:2},                                       "Bookmarked items",            "med"],
+      ["fave.getTags",        {},                                              "Bookmark tags",               "low"]
+    ],
+    "Storage (miniapp)": [
+      ["storage.getKeys",     {count:10},                                      "Storage keys list",           "med"],
+      ["storage.get",         {key:"test"},                                    "Read storage value",          "low"]
+    ],
+    "Search": [
+      ["search.getHints",    {q:"test",limit:3},                              "Search hints/history",        "med"]
+    ]
+  };
+
+  // --- State ---
+  var cntOk = 0, cntDenied = 0, cntPending = 0, cntLeak = 0;
+  var totalMethods = 0;
+  var testedCount = 0;
+  var capturedToken = null;
+  var allTests = [];
+
+  // --- DOM helpers ---
+  var logEl = document.getElementById("log");
+  function log(s){ logEl.textContent += s + "\n"; logEl.scrollTop = logEl.scrollHeight; }
+  function trunc(s, n){ s = String(s); return s.length > n ? s.slice(0,n) + "..." : s; }
+
+  function updateStats(){
+    document.getElementById("cntOk").textContent = cntOk;
+    document.getElementById("cntDenied").textContent = cntDenied;
+    document.getElementById("cntPending").textContent = cntPending;
+    document.getElementById("cntLeak").textContent = cntLeak;
+    var pct = totalMethods > 0 ? Math.round((testedCount / totalMethods) * 100) : 0;
+    document.getElementById("progressBar").style.width = pct + "%";
+  }
+
+  // --- Build result tables ---
+  var resultsEl = document.getElementById("results");
+  var cats = Object.keys(METHODS);
+  cats.forEach(function(catName){
+    var methods = METHODS[catName];
+    totalMethods += methods.length;
+    cntPending += methods.length;
+
+    var cat = document.createElement("div");
+    cat.className = "cat";
+
+    var hdr = document.createElement("div");
+    hdr.className = "cat-hdr";
+    hdr.textContent = catName + " (" + methods.length + ")";
+    cat.appendChild(hdr);
+
+    var tbl = document.createElement("table");
+    tbl.innerHTML = '<thead><tr><th>Method</th><th style="width:50px">Status</th><th style="width:60px">Sev</th><th>Response</th></tr></thead>';
+    var tbody = document.createElement("tbody");
+
+    methods.forEach(function(m, idx){
+      var method = m[0];
+      var params = m[1];
+      var desc = m[2];
+      var sev = m[3];
+      // unique row ID: combine method name with index to handle duplicate method names (execute)
+      var rid = catName.replace(/[^a-zA-Z]/g,"") + "_" + method.replace(/\./g,"") + "_" + idx;
+
+      var tr = document.createElement("tr");
+      tr.id = "row_" + rid;
+      var sevClass = "sev-" + sev;
+      var sevLabel = sev.toUpperCase();
+      tr.innerHTML =
+        '<td class="meth">' + method + '<div style="color:#6b7389;font-size:7px;font-family:sans-serif">' + desc + '</div></td>' +
+        '<td id="st_' + rid + '" class="wait">...</td>' +
+        '<td><span class="severity ' + sevClass + '">' + sevLabel + '</span></td>' +
+        '<td class="data" id="dt_' + rid + '"></td>';
+      tbody.appendChild(tr);
+
+      allTests.push({ rid: rid, method: method, params: params, desc: desc, sev: sev });
+    });
+
+    tbl.appendChild(tbody);
+    cat.appendChild(tbl);
+    resultsEl.appendChild(cat);
+  });
+
+  updateStats();
+
+  function setResult(rid, ok, payload, isLeak){
+    var st = document.getElementById("st_" + rid);
+    var dt = document.getElementById("dt_" + rid);
+    var row = document.getElementById("row_" + rid);
+    if(!st) return;
+
+    cntPending--;
+    testedCount++;
+
+    if(ok){
+      cntOk++;
+      st.textContent = "OK";
+      st.className = "ok";
+      if(row) row.className = "row-ok";
+      if(isLeak){
+        cntLeak++;
+        st.textContent = "LEAK";
+        st.className = "leak";
+      }
+    } else {
+      cntDenied++;
+      st.textContent = "DENIED";
+      st.className = "denied";
+      if(row) row.className = "row-err";
+    }
+
+    var text = typeof payload === "string" ? payload : JSON.stringify(payload);
+    dt.textContent = trunc(text, 400);
+    updateStats();
+  }
+
+  // --- Bridge setup ---
+  var bridge = window.vkBridge;
+
+  if(bridge && bridge.subscribe){
+    bridge.subscribe(function(e){
+      var ev = (e && e.detail) ? e.detail : e;
+      if(!ev || !ev.type) return;
+      log("EVT " + ev.type);
+    });
+  }
+
+  // --- Token acquisition ---
+  function getToken(){
+    return new Promise(function(resolve, reject){
+      if(!bridge || !bridge.send){
+        reject(new Error("No bridge"));
+        return;
+      }
+      log("Requesting empty-scope token...");
+      bridge.send("VKWebAppGetAuthToken", {app_id: APP_ID, scope: ""})
+        .then(function(r){
+          if(r && r.access_token){
+            capturedToken = r.access_token;
+            document.getElementById("tokenDisplay").textContent = trunc(r.access_token, 80);
+            log("TOKEN OK: " + trunc(r.access_token, 50));
+            resolve(r.access_token);
+          } else {
+            reject(new Error("No token in response"));
+          }
+        })
+        .catch(function(err){
+          document.getElementById("tokenDisplay").textContent = "FAILED: " + JSON.stringify(err);
+          document.getElementById("tokenDisplay").style.color = "#ff8a8a";
+          log("TOKEN FAIL: " + JSON.stringify(err));
+          reject(err);
+        });
+    });
+  }
+
+  // --- API test runner ---
+  function testAPI(token, test){
+    return new Promise(function(resolve){
+      if(!bridge || !bridge.send){
+        setResult(test.rid, false, {error:"no_bridge"});
+        resolve();
+        return;
+      }
+
+      var fullParams = {};
+      var keys = Object.keys(test.params);
+      for(var k = 0; k < keys.length; k++){
+        fullParams[keys[k]] = test.params[keys[k]];
+      }
+      fullParams.v = API_VERSION;
+      fullParams.access_token = token;
+
+      bridge.send("VKWebAppCallAPIMethod", {
+        method: test.method,
+        params: fullParams
+      }).then(function(r){
+        var resp = r && r.response ? r.response : r;
+        // Determine if this is a data leak (private data returned with no scope)
+        var isLeak = false;
+        if(test.sev === "high" || test.sev === "med"){
+          // If we got actual data back (not just an empty response), it's a leak
+          var respStr = JSON.stringify(resp);
+          if(respStr && respStr.length > 10 && respStr !== "[]" && respStr !== "{}" && respStr !== "null"){
+            isLeak = true;
+          }
+        }
+        setResult(test.rid, true, resp, isLeak);
+        log("OK " + test.method + " " + trunc(JSON.stringify(resp), 150));
+        resolve();
+      }).catch(function(err){
+        var errData = err && err.error_data ? err.error_data : err;
+        setResult(test.rid, false, errData);
+        log("ERR " + test.method + " " + trunc(JSON.stringify(errData), 150));
+        resolve();
+      });
+    });
+  }
+
+  function runAllTests(token){
+    var idx = 0;
+    function next(){
+      if(idx >= allTests.length){
+        log("=== ALL " + allTests.length + " TESTS COMPLETE ===");
+        log("Accessible: " + cntOk + " | Denied: " + cntDenied + " | Data leaks: " + cntLeak);
+        return;
+      }
+      var test = allTests[idx++];
+      log("TEST [" + idx + "/" + allTests.length + "] " + test.method);
+      testAPI(token, test).then(function(){
+        setTimeout(next, 350); // rate limit: ~3 req/sec
+      });
+    }
+    next();
+  }
+
+  // --- Main ---
+  function main(){
+    if(!bridge || !bridge.send){
+      log("ERROR: vkBridge not available. Must run inside VK app WebView.");
+      document.getElementById("tokenDisplay").textContent = "ERROR: not in VK WebView";
+      document.getElementById("tokenDisplay").style.color = "#ff8a8a";
+      return;
+    }
+
+    try { bridge.send("VKWebAppInit", {}); } catch(e){ log("Init err: " + e); }
+
+    setTimeout(function(){
+      getToken().then(function(token){
+        log("Starting bruteforce of " + allTests.length + " API methods...");
+        setTimeout(function(){ runAllTests(token); }, 500);
+      }).catch(function(err){
+        log("Cannot proceed without token: " + err);
+      });
+    }, 600);
+  }
+
+  setTimeout(main, 400);
+})();
+</script>
+</body>
+</html>
